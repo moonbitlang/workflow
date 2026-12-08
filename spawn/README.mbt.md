@@ -8,7 +8,7 @@ down on timeout or cancellation. It supports native and wasm.
 Every launch names `{result_file}` (`@spawn.ResultFilePlaceholder`) in the
 child's argv; the runner replaces it with a fresh private path, and the
 child writes its result there. The child's stdout is for humans and is
-drained unread. OpenSeek's `openseek run` and this module's
+discarded (`/dev/null` / `NUL`). OpenSeek's `openseek run` and this module's
 [shims](../shim/README.mbt.md) speak the contract.
 
 Use `contract_runner` when building a workflow. Use `contract_run` when an
@@ -107,7 +107,7 @@ sequenceDiagram
   R->>C: argv with a fresh result path
   R->>C: One JSON request line
   Note over R,C: Keep stdin open<br/>EOF cancels the child
-  C-->>R: stdout, drained unread
+  C-->>R: stdout, discarded
   alt Normal completion
     C->>R: Result file, then exit
   else Wall deadline
@@ -126,11 +126,11 @@ child to enforce, and this runner enforces elapsed time. Never make a child
 wait for stdin EOF before processing the request: EOF is the cancellation
 signal. Diagnostics may go to stderr, which is inherited.
 
-The deadline includes writing the request as well as draining stdout. On a
-deadline, stdin closes and the child gets 5 seconds of grace by default.
-Normal stdout EOF is followed by a bounded, 2-second exit-status wait.
-These teardown periods mean a deadline is not a strict bound on the total
-duration of `contract_run`. The private directory is removed afterwards.
+The deadline includes writing the request as well as waiting for the child
+to exit. On a deadline, stdin closes and the child gets 5 seconds of grace
+by default. These teardown periods mean a deadline is not a strict bound on
+the total duration of `contract_run`. The private directory is removed
+afterwards.
 
 External cancellation follows a different path: teardown completes and the
 cancellation is re-raised. It does not return `TimedOut` or another outcome.

@@ -439,3 +439,29 @@ async test "a result's usage.cost_usd is the attempt's price; absent means unkno
     )
   }
 }
+
+///|
+/// A child that exits after spawning a background grandchild inheriting stdout
+/// must still settle immediately on the child's exit rather than hanging on
+/// stdout EOF until the deadline.
+async test "a lingering grandchild inheriting stdout does not time out an exited child" {
+  guard can_spawn_sh() else {
+    println("skipped: cannot spawn sh")
+    return
+  }
+  let script =
+    #|read line
+    #|sleep 2 &
+    #|printf '{"version":1,"request_id":"test-1","status":"context_yield","reason":"partial"}' > "$1"
+  let result = @spawn.contract_run(
+    command="sh",
+    args=["-c", script, "sh", @spawn.ResultFilePlaceholder],
+    input={ "query": "q" },
+    kind="probe",
+    id="test-1",
+    wall_deadline_ms=300,
+    cancel_grace_ms=100,
+  )
+  assert_true(result.outcome is DidNotFinish(failure=ContextYield, ..))
+  assert_eq(result.exit_code, Some(0))
+}
