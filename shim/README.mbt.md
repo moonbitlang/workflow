@@ -35,7 +35,7 @@ sequenceDiagram
 The CLI must not inherit the parent's cancellation pipe as its input.
 `run_cli` gives it an already-closed stdin and delivers its prompt through
 the argv supplied by the dialect. CLI stderr and environment are inherited.
-The shim's own stdout carries nothing: the runner drains it unread.
+The shim's own stdout carries nothing: the runner discards it.
 
 ## A shim is `serve` plus a dialect
 

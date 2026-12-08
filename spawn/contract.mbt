@@ -12,8 +12,9 @@
 ///   self-contained, so it never depends on engine-specific argv (argv
 ///   remains deployment configuration);
 /// - the child writes ONE result file at that path when it is over. Its
-///   stdout is drained unread — it is for humans — so nothing a child (or a
-///   leaky tool) prints can pose as a result;
+///   stdout is discarded (`/dev/null` / `NUL`) — it is for humans — so
+///   nothing a child (or a leaky tool) prints can block on a pipe or pose as
+///   a result;
 /// - after `wall_deadline_ms` the runner closes stdin and grants
 ///   `cancel_grace_ms` to flush and exit — a `completed` result landing in
 ///   the grace window still counts — then terminates the child.
@@ -59,11 +60,11 @@ fn integral(value : Double) -> Int32? {
 }
 
 ///|
-/// Run one child over the contract: spawn it, feed the request line, drain
-/// its stdout, enforce the wall deadline with its grace window, read its
-/// result file, and tear the child down on every path. Crash isolation is
-/// structural: a dead or unspawnable child is a `Failed` outcome, never a
-/// dead caller. External cancellation re-raises after teardown.
+/// Run one child over the contract: spawn it with discarded stdout, feed the
+/// request line, wait for exit under the wall deadline with its grace window,
+/// read its result file, and tear the child down on every path. Crash
+/// isolation is structural: a dead or unspawnable child is a `Failed` outcome,
+/// never a dead caller. External cancellation re-raises after teardown.
 pub async fn contract_run(
   command~ : String,
   args~ : Array[String],
@@ -122,7 +123,7 @@ pub async fn contract_run(
         // in `ps`, the environment is not.
         extra_env?,
         stdin=FeedFromParent,
-        stdout=Collect,
+        stdout=Discard,
         cwd?=cwd.map(dir => dir),
         no_wait=true,
       ) catch {
@@ -133,56 +134,38 @@ pub async fn contract_run(
       }
       // Cleanup lives in `defer`, not in `catch` arms: cancellation is a
       // signal that bypasses `catch` and unwinds only through `defer` /
-      // `errdefer`. The parent's pipe ends are ours to close; closing a pipe
-      // and cancelling a process are idempotent, so the deferred teardown
-      // also covers the explicit closes below.
+      // `errdefer`. The parent's stdin pipe end is ours to close; closing a
+      // pipe and cancelling a process are idempotent, so the deferred teardown
+      // also covers the explicit close below.
       let stdin_writer = process.stdin
       defer stdin_writer.close()
-      let stdout_reader = process.stdout
-      defer stdout_reader.close()
       defer process.cancel()
       launched = true
-      // Opaque bytes: a line reader would reject output that is not UTF-8,
-      // and this stdout is not the protocol. Draining keeps the child from
-      // blocking on a full pipe.
-      async fn drain() -> Unit {
-        while stdout_reader.read() is Some(_) {
-
-        }
-      }
-      async fn feed_and_drain() -> Unit {
+      async fn feed_and_wait() -> Int32 {
         // One request line; the pipe stays open, EOF is the cancel signal,
         // not the end of input. The write sits INSIDE the deadline scope: a
         // request larger than the pipe capacity against a child that never
         // reads must hit the wall deadline, not block forever.
         let request = request_line(id~, kind~, input~, max_steps?, schema?)
         stdin_writer.text.write("\{request.stringify()}\n")
-        drain()
+        process.wait()
       }
       try {
-        match @async.with_timeout_opt(wall_deadline_ms, feed_and_drain) {
-          Some(_) =>
-            // Clean EOF: the child closed stdout. Keep its exit status beside
-            // the result. Bounded: a child that closed stdout but lingers
-            // falls through to the cancel below.
-            match @async.with_timeout_opt(2_000, () => process.wait()) {
-              Some(code) => exit_code = Some(code)
-              None => ()
-            }
+        match @async.with_timeout_opt(wall_deadline_ms, feed_and_wait) {
+          Some(code) => exit_code = Some(code)
           None => {
             // Deadline: graceful cancel first — close stdin, let the child
-            // flush; a completed result written in the grace window still
-            // counts.
+            // flush and exit; a completed result written in the grace window
+            // still counts.
             timed_out = true
             stdin_writer.close()
-            // The grace window bounds the whole wind-down: flushing, and the
-            // exit status worth keeping beside a result. A child still
-            // running when it ends is terminated, and a result it writes
-            // later does not count.
-            let _ = @async.with_timeout_opt(cancel_grace_ms, () => {
-              drain()
-              exit_code = Some(process.wait())
-            })
+            // The grace window bounds the whole wind-down, including exit
+            // status collection. A child still running when it ends is
+            // terminated, and a result it writes later does not count.
+            if @async.with_timeout_opt(cancel_grace_ms, () => process.wait())
+              is Some(code) {
+              exit_code = Some(code)
+            }
           }
         }
       } catch {

@@ -30,26 +30,25 @@ For one agent call the runner:
    An argv that does not name `{result_file}` is a launch failure: nothing
    is spawned;
 2. spawns `command args…` with the parent's environment (plus an optional
-   `extra_env` overlay), `cwd` from the launch spec, stdin and stdout as
-   pipes, and stderr inherited from the runner's own process (the runner
-   never reads it);
+   `extra_env` overlay), `cwd` from the launch spec, stdin as a pipe, stdout
+   discarded (`/dev/null` / `NUL`), and stderr inherited from the runner's
+   own process (the runner never reads it);
 3. writes exactly ONE request line (§2) on the child's stdin and keeps the
    pipe open — closing it later is the graceful-cancel signal, not the end
    of input;
-4. drains the child's stdout until EOF as opaque bytes, so the child never
-   blocks on a full pipe. It need not be UTF-8, or lines; nothing on it is
-   ever read as a result or as usage;
-5. after a clean stdout EOF, waits up to 2 000 ms for the child's exit
-   status;
-6. when `wall_deadline_ms` elapses first: closes stdin, keeps draining for
-   `cancel_grace_ms` (default 5 000 ms) while collecting the exit status,
+4. waits for the child process to exit (collecting its exit status) while
+   its stdout is discarded unread — stdout need not be UTF-8 or lines,
+   cannot block on a full pipe, and nothing on it is ever read as a result
+   or as usage;
+5. when `wall_deadline_ms` elapses first: closes stdin, waits up to
+   `cancel_grace_ms` (default 5 000 ms) for the child to flush and exit,
    then terminates the child. A `completed` result written inside the grace
    window still counts;
-7. reads the result file (§3), classifies the run (§4), and removes the
+6. reads the result file (§3), classifies the run (§4), and removes the
    directory.
 
 Cancellation of the CALLER (the workflow's task group being torn down) is
-never folded into an outcome: the runner closes both pipes, terminates the
+never folded into an outcome: the runner closes stdin, terminates the
 child, removes the directory, and re-raises the cancellation.
 
 A child therefore has three ways to end: it exits, the deadline closes its
@@ -160,9 +159,7 @@ sidecar line. `None` means the counters are the child's own totals.
   forever.
 - `cancel_grace_ms`: 5 000 by default, and it bounds the whole wind-down:
   flushing, and the exit status. A child still running when it ends is
-  terminated, and a result it writes later does not count. The exit-status
-  wait after a clean EOF is bounded at 2 000 ms; a child that closed stdout
-  but lingers is terminated.
+  terminated, and a result it writes later does not count.
 - Environment: the child inherits the runner's environment. Credentials
   that exist only in the caller's memory ride the `extra_env` overlay —
   argv is visible in `ps`, the environment is not. Never put a key in argv.
