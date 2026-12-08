@@ -162,10 +162,9 @@ pub async fn contract_run(
             // The grace window bounds the whole wind-down, including exit
             // status collection. A child still running when it ends is
             // terminated, and a result it writes later does not count.
-            match
-              @async.with_timeout_opt(cancel_grace_ms, () => process.wait()) {
-              Some(code) => exit_code = Some(code)
-              None => ()
+            if @async.with_timeout_opt(cancel_grace_ms, () => process.wait())
+              is Some(code) {
+              exit_code = Some(code)
             }
           }
         }
